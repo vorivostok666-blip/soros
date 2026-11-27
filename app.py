@@ -82,6 +82,43 @@ def fetch_24h():
     return df
 
 
+# ==========================================
+# FETCHER "CEPAT" untuk tabel Dip Live (Mode GE)
+# Cache cuma 15 detik (bukan 60) supaya tiap refresh dapat harga terbaru.
+# /latest juga bawa waktu transaksi terakhir (lowTime) -- dipakai buat tau
+# SEBERAPA BARU harga dip itu, biar gak ngejar dip yang sudah basi.
+# Cuma 2 panggilan API ringan (bukan per item), jadi tetap sopan ke wiki.
+# ==========================================
+@st.cache_data(ttl=15)
+def fetch_latest_fast():
+    req = requests.get(f'{BASE_URL}/latest', headers=HEADERS, timeout=15)
+    req.raise_for_status()
+    df = pd.DataFrame.from_dict(req.json()['data'], orient='index').reset_index()
+    df.rename(columns={'index': 'id', 'low': 'Fast_Low', 'high': 'Fast_High',
+                       'lowTime': 'Fast_LowTime', 'highTime': 'Fast_HighTime'}, inplace=True)
+    df['id'] = pd.to_numeric(df['id'], errors='coerce').fillna(0).astype(int)
+    for c in ['Fast_Low', 'Fast_High', 'Fast_LowTime', 'Fast_HighTime']:
+        if c not in df.columns:
+            df[c] = 0
+        df[c] = pd.to_numeric(df[c], errors='coerce').fillna(0)
+    return df[['id', 'Fast_Low', 'Fast_High', 'Fast_LowTime', 'Fast_HighTime']]
+
+
+@st.cache_data(ttl=15)
+def fetch_5m_fast():
+    req = requests.get(f'{BASE_URL}/5m', headers=HEADERS, timeout=15)
+    req.raise_for_status()
+    df = pd.DataFrame.from_dict(req.json()['data'], orient='index').reset_index()
+    df.rename(columns={'index': 'id', 'avgLowPrice': 'Avg5m_Low', 'avgHighPrice': 'Avg5m_High',
+                       'lowPriceVolume': 'Vol5m_Low', 'highPriceVolume': 'Vol5m_High'}, inplace=True)
+    df['id'] = pd.to_numeric(df['id'], errors='coerce').fillna(0).astype(int)
+    for c in ['Avg5m_Low', 'Avg5m_High', 'Vol5m_Low', 'Vol5m_High']:
+        if c not in df.columns:
+            df[c] = 0
+        df[c] = pd.to_numeric(df[c], errors='coerce').fillna(0)
+    return df[['id', 'Avg5m_Low', 'Avg5m_High', 'Vol5m_Low', 'Vol5m_High']]
+
+
 def calc_ge_tax(sell_price):
     """
     Pajak resmi Grand Exchange OSRS (per Mei 2025): 2% dari harga jual,
@@ -164,6 +201,29 @@ if halaman == "🎯 Shock Dip Radar":
     </style>
     """, unsafe_allow_html=True)
 
+    st.sidebar.header("⚡ Mode GE (Dip Cepat)")
+    st.sidebar.caption("Buat kamu yang lagi berdiri di Grand Exchange: harga di-fetch ulang tiap ~15 detik dan dikasih umur dip-nya.")
+    mode_ge = st.sidebar.checkbox(
+        "Mode GE: tampilkan HANYA Dip Cepat", value=False,
+        help="Menyembunyikan tabel lain yang berat (verifikasi 14/30 hari) supaya tiap refresh ringan & cepat. Matikan kalau mau analisis lengkap.",
+        key="mode_ge_toggle"
+    )
+    max_umur_dip = st.sidebar.number_input(
+        "Maks. Umur Dip (menit)", min_value=1, max_value=60, value=10, step=1,
+        help="Cuma tampilkan dip yang transaksi harga Low-nya terjadi dalam X menit terakhir. Makin kecil makin 'segar', tapi makin sedikit hasilnya.",
+        key="max_umur_dip"
+    )
+    min_turun_cepat = st.sidebar.number_input(
+        "Min. Turun vs Rata-rata 1 Jam (%)", min_value=0.5, value=2.0, step=0.5,
+        help="Harga Low sekarang minimal segini persen di bawah rata-rata Low 1 jam terakhir.",
+        key="min_turun_cepat"
+    )
+    min_vol_cepat = st.sidebar.number_input(
+        "Min. Volume per Jam — Dip Cepat", min_value=0, value=5, step=1,
+        help="Supaya barangnya gampang dijual balik (berlaku untuk volume Low dan High). Item yang jarang laku disaring.",
+        key="min_vol_cepat"
+    )
+
     st.sidebar.header("🛡️ Filter Shock Dip Detection (Tabel 1)")
     st.sidebar.caption("Metodologi lengkap dari poignanttech.com — Virtual Markets Part Four.")
     min_profit_total = st.sidebar.number_input(
@@ -221,8 +281,8 @@ if halaman == "🎯 Shock Dip Radar":
     )
     if aktifkan_auto_refresh:
         interval_refresh = st.sidebar.number_input(
-            "Interval Auto-Refresh (detik)", min_value=30, max_value=300, value=60, step=10,
-            help="Minimal 30 detik -- di bawah itu percuma, karena data di balik layar cuma di-cache ulang tiap 60 detik.",
+            "Interval Auto-Refresh (detik)", min_value=15, max_value=300, value=30, step=5,
+            help="Tabel Dip Cepat di-cache 15 detik, jadi interval 15-20 detik cocok buat Mode GE. Tabel lain di-cache 60 detik. Jangan di bawah 15 detik -- itu tidak sopan ke API wiki.",
             key="interval_auto_refresh"
         )
         st_autorefresh(interval=int(interval_refresh) * 1000, key="dip_auto_refresh")
@@ -323,6 +383,110 @@ if halaman == "🎯 Shock Dip Radar":
 
             hasil['error'] = "; ".join(errors) if errors else None
             return hasil
+
+        # ==========================================
+        # ⚡ DIP CEPAT (LIVE) -- buat dipakai saat lagi di Grand Exchange
+        # Tanpa verifikasi histori 14/30 hari (itu yang bikin Tabel 1 lambat),
+        # jadi cuma 2 panggilan API ringan (/latest & /5m, cache 15 detik).
+        # Kunci kesegarannya: UMUR transaksi Low terakhir (lowTime dari /latest),
+        # supaya kamu tau dip itu baru terjadi beberapa detik lalu atau sudah
+        # basi 10 menit lalu. Target jual = rata-rata Low 1 jam (harga "normal"
+        # yang jadi tujuan balik), jadi untungnya konservatif.
+        # ==========================================
+        st.subheader("⚡ Dip Cepat (Live)")
+        st.write(
+            "Harga Low yang baru saja jatuh di bawah rata-rata 1 jam terakhir, diurutkan dari potensi "
+            "untung terbesar. Tanpa verifikasi historis, jadi **cepat tapi lebih rawan dip palsu** — "
+            "selalu cek ulang harga di layar Grand Exchange sebelum pasang order."
+        )
+
+        try:
+            df_fl = fetch_latest_fast()
+            df_5m = fetch_5m_fast()
+            data_cepat_ok = True
+        except Exception as e:
+            data_cepat_ok = False
+            st.warning(f"Gagal ambil data cepat dari API ({type(e).__name__}). Coba klik Refresh Sekarang.")
+
+        if data_cepat_ok:
+            base_cepat = master_data[['id', 'mappingname', 'Tipe', 'mappinglimit', 'Hourly_Low', 'H_VolLow', 'H_VolHigh']].merge(
+                df_fl, on='id', how='inner'
+            ).merge(df_5m, on='id', how='left')
+            for c in ['Avg5m_Low', 'Avg5m_High', 'Vol5m_Low', 'Vol5m_High']:
+                base_cepat[c] = base_cepat[c].fillna(0)
+
+            sekarang_epoch = time.time()
+            base_cepat['Umur_Detik'] = sekarang_epoch - base_cepat['Fast_LowTime']
+            base_cepat['Turun_Persen'] = (base_cepat['Hourly_Low'] - base_cepat['Fast_Low']) / base_cepat['Hourly_Low'] * 100
+
+            df_cepat = base_cepat[
+                (base_cepat['Fast_Low'] > 0) & (base_cepat['Hourly_Low'] > 0) &
+                (base_cepat['Fast_LowTime'] > 0) &
+                (base_cepat['Umur_Detik'] >= 0) &
+                (base_cepat['Umur_Detik'] <= int(max_umur_dip) * 60) &
+                (base_cepat['Turun_Persen'] >= min_turun_cepat) &
+                (base_cepat['H_VolLow'] >= min_vol_cepat) &
+                (base_cepat['H_VolHigh'] >= min_vol_cepat)
+            ].copy()
+
+            if not df_cepat.empty:
+                df_cepat['Tax_Cepat'] = df_cepat['Hourly_Low'].apply(calc_ge_tax)
+                df_cepat['Untung_Biji'] = df_cepat['Hourly_Low'] - df_cepat['Fast_Low'] - df_cepat['Tax_Cepat']
+                df_cepat = df_cepat[df_cepat['Untung_Biji'] > 0].copy()
+
+            if df_cepat.empty:
+                st.info("💡 Belum ada dip segar yang lolos filter saat ini. Longgarkan 'Maks. Umur Dip' atau 'Min. Turun' di sidebar.")
+            else:
+                df_cepat['ROI_Cepat'] = (df_cepat['Untung_Biji'] / df_cepat['Fast_Low'] * 100).round(1)
+                # Jumlah realistis yang bisa diambil: dibatasi limit beli (kalau ada) dan volume Low 1 jam terakhir
+                df_cepat['Qty_Realistis'] = df_cepat.apply(
+                    lambda r: min(r['mappinglimit'], r['H_VolLow']) if r['mappinglimit'] > 0 else r['H_VolLow'], axis=1
+                )
+                df_cepat['Profit_Potensial'] = (df_cepat['Untung_Biji'] * df_cepat['Qty_Realistis']).round()
+                df_cepat = df_cepat.sort_values(by='Profit_Potensial', ascending=False).head(50)
+
+                if 'cepat_item_sebelumnya' not in st.session_state:
+                    st.session_state['cepat_item_sebelumnya'] = set()
+                id_cepat_sebelumnya = st.session_state['cepat_item_sebelumnya']
+                df_cepat['Baru?'] = df_cepat['id'].apply(
+                    lambda x: '🆕 Baru' if (id_cepat_sebelumnya and x not in id_cepat_sebelumnya) else ''
+                )
+                st.session_state['cepat_item_sebelumnya'] = set(df_cepat['id'].tolist())
+
+                df_cepat['Umur_Detik'] = df_cepat['Umur_Detik'].round().astype(int)
+                df_cepat['Turun_Persen'] = df_cepat['Turun_Persen'].round(1)
+                df_cepat['Vol_Perjam'] = (df_cepat['H_VolLow'] + df_cepat['H_VolHigh']).round().astype(int)
+                df_cepat['Vol5m_Low'] = df_cepat['Vol5m_Low'].round().astype(int)
+
+                jumlah_baru_cepat = (df_cepat['Baru?'] == '🆕 Baru').sum()
+                info_baru = f" — {jumlah_baru_cepat} item baru muncul!" if jumlah_baru_cepat > 0 else ""
+                st.success(f"⚡ {len(df_cepat)} dip segar terdeteksi{info_baru}")
+
+                df_cepat_display = df_cepat.rename(columns={
+                    'mappingname': 'Nama Barang', 'Fast_Low': 'Harga Beli', 'Hourly_Low': 'Target Jual',
+                    'Umur_Detik': 'Umur Dip (detik)', 'Turun_Persen': 'Turun vs 1 Jam (%)',
+                    'Untung_Biji': 'Untung/Biji', 'ROI_Cepat': 'ROI (%)', 'Vol5m_Low': 'Vol Low 5 Menit',
+                    'Vol_Perjam': 'Vol/Jam', 'mappinglimit': 'Limit Beli', 'Profit_Potensial': 'Profit Potensial'
+                })
+                st.dataframe(
+                    df_cepat_display[['Baru?', 'Nama Barang', 'Tipe', 'Umur Dip (detik)', 'Harga Beli', 'Target Jual',
+                                       'Turun vs 1 Jam (%)', 'Untung/Biji', 'ROI (%)', 'Vol Low 5 Menit', 'Vol/Jam',
+                                       'Limit Beli', 'Profit Potensial']],
+                    use_container_width=True
+                )
+                st.caption(
+                    "**Umur Dip** = berapa detik sejak transaksi Low terakhir tercatat (makin kecil makin segar). "
+                    "**Vol Low 5 Menit** = berapa banyak yang laku di harga rendah dalam 5 menit terakhir — kalau 0, "
+                    "dip-nya mungkin cuma 1 transaksi aneh. **Profit Potensial** = Untung/Biji × jumlah realistis "
+                    "(dibatasi limit beli & volume Low 1 jam). Data wiki dilaporkan oleh pemain via RuneLite, jadi ada "
+                    "jeda sekitar semenit — layar GE di game tetap sumber kebenaran terakhir."
+                )
+
+        st.divider()
+
+        if mode_ge:
+            st.info("⚡ Mode GE aktif — tabel lain disembunyikan supaya refresh ringan. Matikan di sidebar untuk analisis lengkap.")
+            st.stop()
 
         # ==========================================
         # TABEL 1: SHOCK DIP DETECTION (Metodologi Lengkap)
