@@ -136,7 +136,7 @@ def calc_ge_tax(sell_price):
 st.sidebar.header("📍 Navigasi")
 halaman = st.sidebar.radio(
     "Pilih Halaman:",
-    ["🎯 Shock Dip Radar", "🏭 Low Effort Processing"]
+    ["🎯 Shock Dip Radar", "🏭 Low Effort Processing", "🛡️ Barrows Repair"]
 )
 st.sidebar.divider()
 
@@ -222,6 +222,11 @@ if halaman == "🎯 Shock Dip Radar":
         "Min. Volume per Jam — Dip Cepat", min_value=0, value=5, step=1,
         help="Supaya barangnya gampang dijual balik (berlaku untuk volume Low dan High). Item yang jarang laku disaring.",
         key="min_vol_cepat"
+    )
+    alert_detik = st.sidebar.number_input(
+        "Alert Dip Baru Banget (detik)", min_value=5, max_value=300, value=60, step=5,
+        help="Item yang dip-nya terjadi dalam X detik terakhir akan ditampilkan di kotak alert khusus (lengkap dengan umur dalam detik) dan memunculkan notifikasi toast.",
+        key="alert_detik_dip"
     )
 
     st.sidebar.header("🛡️ Filter Shock Dip Detection (Tabel 1)")
@@ -461,6 +466,33 @@ if halaman == "🎯 Shock Dip Radar":
                 jumlah_baru_cepat = (df_cepat['Baru?'] == '🆕 Baru').sum()
                 info_baru = f" — {jumlah_baru_cepat} item baru muncul!" if jumlah_baru_cepat > 0 else ""
                 st.success(f"⚡ {len(df_cepat)} dip segar terdeteksi{info_baru}")
+
+                # --- 🔔 ALERT: dip yang baru terjadi beberapa detik lalu (pakai angka) ---
+                df_alert = df_cepat[df_cepat['Umur_Detik'] <= int(alert_detik)].sort_values(by='Umur_Detik', ascending=True)
+                if not df_alert.empty:
+                    baris_alert = []
+                    for _, r in df_alert.head(10).iterrows():
+                        tanda_baru = " 🆕" if r['Baru?'] == '🆕 Baru' else ""
+                        baris_alert.append(
+                            f"🔔 **{r['mappingname']}**{tanda_baru} — dip **{int(r['Umur_Detik'])} detik lalu** · "
+                            f"beli **{r['Fast_Low']:,.0f}** → target **{r['Hourly_Low']:,.0f}** · "
+                            f"untung **{r['Untung_Biji']:,.0f}**/biji ({r['Turun_Persen']:.1f}% di bawah rata-rata 1 jam) · "
+                            f"limit {int(r['mappinglimit']) if r['mappinglimit'] > 0 else '-'}"
+                        )
+                    st.error(
+                        f"**{len(df_alert)} dip baru banget (≤ {int(alert_detik)} detik):**\n\n" + "\n\n".join(baris_alert)
+                    )
+                    # Toast cuma untuk item yang benar-benar baru muncul sejak refresh sebelumnya
+                    try:
+                        for _, r in df_alert[df_alert['Baru?'] == '🆕 Baru'].head(3).iterrows():
+                            st.toast(
+                                f"{r['mappingname']}: dip {int(r['Umur_Detik'])} detik lalu, beli {r['Fast_Low']:,.0f} → target {r['Hourly_Low']:,.0f}",
+                                icon="🔔"
+                            )
+                    except Exception:
+                        pass
+                else:
+                    st.caption(f"Belum ada dip yang umurnya ≤ {int(alert_detik)} detik saat ini.")
 
                 df_cepat_display = df_cepat.rename(columns={
                     'mappingname': 'Nama Barang', 'Fast_Low': 'Harga Beli', 'Hourly_Low': 'Target Jual',
@@ -966,6 +998,185 @@ if halaman == "🎯 Shock Dip Radar":
 
     else:
         st.error("Gagal memuat data master pasar. Silakan klik tombol perbarui.")
+
+elif halaman == "🛡️ Barrows Repair":
+    st.title("🛡️ Barrows Repair: Harga 0 vs Full")
+    st.write(
+        "Bandingkan harga Barrows **rusak total (0)** dengan versi **full repair**, lengkap dengan "
+        "biaya repair di armour stand POH (tergantung level Smithing-mu) dan pajak GE."
+    )
+
+    # (set, slot, nama versi full, id full, id versi 0, biaya dasar NPC)
+    BARROWS_PIECES = [
+        ("Karil", "Body", "Karil's leathertop", 4736, 4944, 90000),
+        ("Ahrim", "Body", "Ahrim's robetop", 4712, 4872, 90000),
+        ("Torag", "Body", "Torag's platebody", 4749, 4968, 90000),
+        ("Dharok", "Body", "Dharok's platebody", 4720, 4896, 90000),
+        ("Guthan", "Body", "Guthan's platebody", 4728, 4920, 90000),
+        ("Verac", "Body", "Verac's brassard", 4757, 4992, 90000),
+        ("Karil", "Helm", "Karil's coif", 4732, 4932, 60000),
+        ("Ahrim", "Helm", "Ahrim's hood", 4708, 4860, 60000),
+        ("Torag", "Helm", "Torag's helm", 4745, 4956, 60000),
+        ("Dharok", "Helm", "Dharok's helm", 4716, 4884, 60000),
+        ("Guthan", "Helm", "Guthan's helm", 4724, 4908, 60000),
+        ("Verac", "Helm", "Verac's helm", 4753, 4980, 60000),
+        ("Karil", "Legs", "Karil's leatherskirt", 4738, 4950, 80000),
+        ("Ahrim", "Legs", "Ahrim's robeskirt", 4714, 4878, 80000),
+        ("Torag", "Legs", "Torag's platelegs", 4751, 4974, 80000),
+        ("Dharok", "Legs", "Dharok's platelegs", 4722, 4902, 80000),
+        ("Guthan", "Legs", "Guthan's chainskirt", 4730, 4926, 80000),
+        ("Verac", "Legs", "Verac's plateskirt", 4759, 4998, 80000),
+        ("Karil", "Weapon", "Karil's crossbow", 4734, 4938, 100000),
+        ("Ahrim", "Weapon", "Ahrim's staff", 4710, 4866, 100000),
+        ("Torag", "Weapon", "Torag's hammers", 4747, 4962, 100000),
+        ("Dharok", "Weapon", "Dharok's greataxe", 4718, 4890, 100000),
+        ("Guthan", "Weapon", "Guthan's warspear", 4726, 4914, 100000),
+        ("Verac", "Weapon", "Verac's flail", 4755, 4986, 100000),
+    ]
+    SET_BARROWS = ["Ahrim", "Dharok", "Guthan", "Karil", "Torag", "Verac"]
+
+    st.sidebar.header("🛡️ Pengaturan Barrows Repair")
+    level_smithing = st.sidebar.number_input(
+        "Level Smithing (termasuk boost)", min_value=1, max_value=120, value=83, step=1,
+        help="Biaya repair di armour stand = biaya NPC × (1 − level Smithing ÷ 200). Boost sementara (misal stew) ikut dihitung.",
+        key="level_smithing_barrows"
+    )
+    set_pilihan = st.sidebar.multiselect(
+        "Filter Set", options=SET_BARROWS, default=SET_BARROWS, key="set_pilihan_barrows"
+    )
+    sembunyikan_rugi = st.sidebar.checkbox(
+        "Sembunyikan yang rugi (skenario cepat)", value=False, key="sembunyikan_rugi_barrows"
+    )
+    if st.sidebar.button("🔄 Refresh Harga Barrows", key="refresh_barrows"):
+        fetch_latest.clear()
+        fetch_1h.clear()
+        st.rerun()
+
+    faktor_repair = max(0.0, 1 - level_smithing / 200)
+    st.info(
+        f"Level Smithing **{level_smithing}** → biaya repair **{faktor_repair * 100:.1f}%** dari biaya NPC "
+        f"(Helm {round(60000 * faktor_repair):,} · Body {round(90000 * faktor_repair):,} · "
+        f"Legs {round(80000 * faktor_repair):,} · Weapon {round(100000 * faktor_repair):,} GP)."
+    )
+
+    with st.spinner("Memuat harga Barrows..."):
+        df_map_b = fetch_mapping()
+        df_lat_b = fetch_latest()
+        df_1h_b = fetch_1h()
+    ref_b = df_map_b.merge(df_lat_b, on='id', how='left').merge(df_1h_b, on='id', how='left').set_index('id')
+
+    def ambil_b(item_id):
+        if item_id not in ref_b.index:
+            return None
+        r = ref_b.loc[item_id]
+        return r.iloc[0] if isinstance(r, pd.DataFrame) else r
+
+    def angka_b(x):
+        return float(x) if pd.notna(x) else 0.0
+
+    baris_b = []
+    lewat_b = []
+    for set_b, slot_b, nama_b, id_full, id_nol, base_b in BARROWS_PIECES:
+        r_full, r_nol = ambil_b(id_full), ambil_b(id_nol)
+        if r_full is None or r_nol is None:
+            lewat_b.append({'Piece': nama_b, 'Masalah': 'ID barang tidak ditemukan di /mapping'})
+            continue
+        low0, high0 = angka_b(r_nol.get('Live_Low')), angka_b(r_nol.get('Live_High'))
+        lowF, highF = angka_b(r_full.get('Live_Low')), angka_b(r_full.get('Live_High'))
+        if min(low0, high0, lowF, highF) <= 0:
+            lewat_b.append({'Piece': nama_b, 'Masalah': 'Data harga belum lengkap (salah satu versi jarang diperdagangkan)'})
+            continue
+
+        biaya = round(base_b * faktor_repair)
+        tax_cepat = calc_ge_tax(lowF)     # jual cepat di harga Low
+        tax_sabar = calc_ge_tax(highF)    # jual sabar di harga High
+        modal_cepat = high0 + biaya       # beli versi 0 langsung (insta-buy di harga High)
+        modal_sabar = low0 + biaya        # beli versi 0 pasang bid di harga Low
+        untung_cepat = lowF - tax_cepat - modal_cepat
+        untung_sabar = highF - tax_sabar - modal_sabar
+
+        baris_b.append({
+            'Set': set_b, 'Slot': slot_b, 'Piece': nama_b,
+            'Harga 0 (Low)': round(low0), 'Harga 0 (High)': round(high0),
+            'Harga Full (Low)': round(lowF), 'Harga Full (High)': round(highF),
+            'Selisih Full-0': round(lowF - low0),
+            'Biaya Repair': biaya,
+            'Untung Cepat': round(untung_cepat),
+            'Untung Sabar': round(untung_sabar),
+            'ROI Cepat (%)': round(untung_cepat / modal_cepat * 100, 1),
+            'ROI Sabar (%)': round(untung_sabar / modal_sabar * 100, 1),
+            'Maks Beli 0 (BEP)': round(lowF - tax_cepat - biaya),
+            'Vol 0/Jam': round(angka_b(r_nol.get('H_VolLow')) + angka_b(r_nol.get('H_VolHigh'))),
+            'Vol Full/Jam': round(angka_b(r_full.get('H_VolLow')) + angka_b(r_full.get('H_VolHigh'))),
+            'Limit Beli 0': int(angka_b(r_nol.get('mappinglimit'))),
+        })
+
+    df_b = pd.DataFrame(baris_b)
+    if df_b.empty:
+        st.warning("Belum ada data harga Barrows yang lengkap. Coba klik Refresh Harga Barrows.")
+    else:
+        df_b_tampil = df_b[df_b['Set'].isin(set_pilihan)].copy()
+        if sembunyikan_rugi:
+            df_b_tampil = df_b_tampil[df_b_tampil['Untung Cepat'] > 0]
+        df_b_tampil = df_b_tampil.sort_values(by='Untung Cepat', ascending=False)
+
+        jumlah_untung = int((df_b['Untung Cepat'] > 0).sum())
+        c1, c2, c3 = st.columns(3)
+        c1.metric("Piece menguntungkan (cepat)", f"{jumlah_untung} dari {len(df_b)}")
+        terbaik = df_b.sort_values(by='Untung Cepat', ascending=False).iloc[0]
+        c2.metric("Terbaik (skenario cepat)", terbaik['Piece'], f"{terbaik['Untung Cepat']:,.0f} GP")
+        c3.metric("Biaya repair rata-rata", f"{df_b['Biaya Repair'].mean():,.0f} GP")
+
+        st.subheader("📋 Perbandingan Harga 0 vs Full per Piece")
+        st.caption(
+            "**Cepat** = beli versi 0 langsung (harga High), jual Full langsung (harga Low) — paling pasti tapi untung terkecil. "
+            "**Sabar** = pasang bid beli versi 0 di harga Low, jual Full di harga High — untung lebih besar tapi butuh menunggu. "
+            "**Maks Beli 0 (BEP)** = harga tertinggi yang boleh kamu bayar untuk versi 0 supaya skenario jual cepat tidak rugi. "
+            "Cek **Vol 0/Jam** dan **Vol Full/Jam**: Barrows jarang diperdagangkan, jadi untung besar dengan volume tipis berarti bisa lama laku."
+        )
+        st.dataframe(
+            df_b_tampil[['Set', 'Slot', 'Piece', 'Harga 0 (Low)', 'Harga 0 (High)', 'Harga Full (Low)', 'Harga Full (High)',
+                         'Selisih Full-0', 'Biaya Repair', 'Untung Cepat', 'Untung Sabar', 'ROI Cepat (%)', 'ROI Sabar (%)',
+                         'Maks Beli 0 (BEP)', 'Vol 0/Jam', 'Vol Full/Jam', 'Limit Beli 0']],
+            use_container_width=True
+        )
+
+        # --- Ringkasan per set (hanya set yang keempat piece-nya lengkap) ---
+        st.subheader("🧩 Ringkasan Per Set (Helm + Body + Legs + Weapon)")
+        ringkasan = []
+        for s in SET_BARROWS:
+            d = df_b[df_b['Set'] == s]
+            if len(d) == 4:
+                ringkasan.append({
+                    'Set': s,
+                    'Total Harga 0 (Low)': int(d['Harga 0 (Low)'].sum()),
+                    'Total Biaya Repair': int(d['Biaya Repair'].sum()),
+                    'Total Harga Full (Low)': int(d['Harga Full (Low)'].sum()),
+                    'Total Harga Full (High)': int(d['Harga Full (High)'].sum()),
+                    'Untung Cepat': int(d['Untung Cepat'].sum()),
+                    'Untung Sabar': int(d['Untung Sabar'].sum()),
+                })
+        if ringkasan:
+            st.dataframe(pd.DataFrame(ringkasan).sort_values(by='Untung Cepat', ascending=False), use_container_width=True)
+        else:
+            st.caption("Belum ada set dengan data harga lengkap untuk keempat piece-nya.")
+
+    with st.expander("📐 Biaya repair per level Smithing"):
+        level_contoh = sorted(set([60, 70, 75, 80, 83, 85, 90, 99, int(level_smithing)]))
+        tabel_level = []
+        for lv in level_contoh:
+            f_lv = max(0.0, 1 - lv / 200)
+            tabel_level.append({
+                'Level Smithing': lv, 'Faktor': f"{f_lv * 100:.1f}%",
+                'Helm': round(60000 * f_lv), 'Body': round(90000 * f_lv),
+                'Legs': round(80000 * f_lv), 'Weapon': round(100000 * f_lv),
+            })
+        st.dataframe(pd.DataFrame(tabel_level), use_container_width=True)
+        st.caption("Rumus dari OSRS Wiki: biaya = biaya NPC × (1 − level Smithing ÷ 200). Pastikan juga armour stand sudah ada di POH-mu.")
+
+    if lewat_b:
+        with st.expander(f"🔍 Piece yang dilewati ({len(lewat_b)})"):
+            st.dataframe(pd.DataFrame(lewat_b), use_container_width=True)
 
 else:
     st.title("🏭 Low-Effort Processing")
